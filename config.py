@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional
 
 
 @dataclass
@@ -20,10 +20,9 @@ class Config:
     train_ratio: float = 0.6
     val_ratio: float = 0.2
     input_len: int = 96
-    pred_len: int = 96
+    output_len: int = 12  # Set to 12, 24, 48, or 96 and train each horizon separately.
     stride: int = 1
     sampling_interval_minutes: int = 5
-    evaluation_horizon_steps: Tuple[int, ...] = (3, 6, 12, 24, 48, 96)
     steps_per_day: int = 288
 
     # Cluster-guided graph construction
@@ -70,12 +69,15 @@ class Config:
     num_workers: int = 0
     seed: int = 42
     outlier_loss_weight: float = 1.0
-    metric_threshold: float = 5.0
 
     # Runtime
     gpu_id: int = 0
     native_mamba_preflight: bool = True
     device: Optional[object] = None
+
+    @property
+    def horizon_output_dir(self) -> Path:
+        return Path(self.output_dir) / f"horizon_{self.output_len}"
 
     def prepare_dirs(self) -> None:
         Path(self.graph_dir).mkdir(parents=True, exist_ok=True)

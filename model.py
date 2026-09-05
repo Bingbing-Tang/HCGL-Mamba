@@ -149,10 +149,10 @@ class MambaTemporalEncoder(nn.Module):
 
 
 class DirectMultiStepForecastHead(nn.Module):
-    def __init__(self, d_model: int, input_len: int, pred_len: int) -> None:
+    def __init__(self, d_model: int, input_len: int, output_len: int) -> None:
         super().__init__()
         self.input_len = input_len
-        self.time_proj = nn.Linear(input_len, pred_len)
+        self.time_proj = nn.Linear(input_len, output_len)
         self.output_proj = nn.Linear(d_model, 1)
 
     def forward(self, x: Tensor) -> Tensor:
@@ -169,7 +169,7 @@ class HCGLMamba(nn.Module):
         self.spatial_to_temporal = nn.Identity() if config.spatial_dim == config.mamba_d_model else nn.Linear(
             config.spatial_dim, config.mamba_d_model)
         self.temporal = MambaTemporalEncoder(config)
-        self.head = DirectMultiStepForecastHead(config.mamba_d_model, config.input_len, config.pred_len)
+        self.head = DirectMultiStepForecastHead(config.mamba_d_model, config.input_len, config.output_len)
 
     def forward(self, x: Tensor, a_en_road: Tensor, a_func: Tensor, a_steiner: Tensor, a_semantic: Tensor,
                 normal_membership: Tensor, outlier_soft_assignment: Tensor, outlier_mask: Tensor,
@@ -183,5 +183,5 @@ class HCGLMamba(nn.Module):
         h = self.spatial(x, a_en_road, a_func, a_steiner, a_semantic, normal_membership,
                          outlier_soft_assignment, outlier_mask, steiner_node_mask)
         h = self.spatial_to_temporal(h).permute(0, 2, 1, 3).contiguous().view(b * n, t, self.config.mamba_d_model)
-        y = self.head(self.temporal(h)).view(b, n, self.config.pred_len, 1)
+        y = self.head(self.temporal(h)).view(b, n, self.config.output_len, 1)
         return y.permute(0, 2, 1, 3).contiguous()

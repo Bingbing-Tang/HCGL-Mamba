@@ -1,8 +1,8 @@
 # HCGL-Mamba
 
-Official implementation of **HCGL-Mamba: Hierarchical Cluster-Guided Graph Learning with Bidirectional Mamba for Long-Term Traffic Flow Forecasting**.
+Official implementation of **HCGL-Mamba: Hierarchical Cluster-Guided Graph Learning with Mamba for Long-Term Traffic Flow Forecasting**.
 
-HCGL-Mamba uses traffic-pattern clustering as a structural prior while preserving the complete road topology. It constructs complementary spatial relations for non-outlier and behavior-deviating nodes and combines them with a Mamba-based temporal encoder for long-term traffic forecasting.
+HCGL-Mamba uses traffic-pattern clustering as a structural prior while preserving the original road-network topology. It constructs complementary spatial relations for non-outlier and behavior-deviating nodes and combines them with a Mamba-based temporal encoder for long-term traffic forecasting.
 
 ## Repository structure
 
@@ -64,7 +64,7 @@ data/PEMS04/PEMS04_adjacency_matrix.csv
 
 ### 1. Configure paths and hyperparameters
 
-Edit `config.py` if your dataset location or experimental settings differ from the defaults.
+Edit `config.py` if your dataset location or experimental settings differ from the defaults. Set `output_len` to the required forecasting horizon (e.g., `12`, `24`, `48`, or `96`). Each horizon is trained and evaluated independently.
 
 ### 2. Build graph priors
 
@@ -90,27 +90,31 @@ artifacts/PEMS04/
 └── preprocess_summary.json
 
 results/PEMS04/
-├── best_model.pt
-└── test_metrics.csv
+└── horizon_12/
+    ├── best_model.pt
+    └── test_metrics.csv
 ```
 
-`test_metrics.csv` contains aggregate and exact-horizon MAE/RMSE values. No test prediction arrays or target arrays are saved.
+`test_metrics.csv` contains one row with the MAE and RMSE computed over all forecast steps of the configured `output_len`. No test prediction arrays or target arrays are saved.
 
-## Evaluation horizons
+## Forecasting horizons
 
-The default PEMS04 configuration uses 5-minute sampling and evaluates exact forecast steps:
+Long-term forecasting horizons are trained separately. For example, use `input_len=96` and run independent experiments with:
 
 ```text
-3, 6, 12, 24, 48, 96
+output_len = 12
+output_len = 24
+output_len = 48
+output_len = 96
 ```
 
-These correspond to 15, 30, 60, 120, 240, and 480 minutes, respectively. Modify `evaluation_horizon_steps` and `sampling_interval_minutes` in `config.py` when using a different protocol.
+For each run, MAE and RMSE are computed over the complete output window rather than at isolated forecast steps. Results are saved under `results/PEMS04/horizon_<output_len>/`.
 
 ## Notes for reproducibility
 
 1. Run preprocessing separately for each dataset/configuration because the graph bundle depends on the training-period clustering parameters.
 2. Keep node ordering identical between the traffic tensor and adjacency matrix.
-3. Use the same data split, seed, and evaluation horizon definitions when comparing against baselines.
+3. Use the same data split, seed, input length, and output length when comparing against baselines.
 4. Do not commit local datasets, generated graph bundles, checkpoints, or result files; they are excluded by `.gitignore`.
 
 ## Citation

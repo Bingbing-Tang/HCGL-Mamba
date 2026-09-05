@@ -67,16 +67,16 @@ class FeatureStandardScaler:
 class TrafficWindowDataset(Dataset):
     """Lazy windows with target-time-based chronological splitting."""
 
-    def __init__(self, data: np.ndarray, input_len: int, pred_len: int, target_start: int, target_end: int,
+    def __init__(self, data: np.ndarray, input_len: int, output_len: int, target_start: int, target_end: int,
                  target_feature: int, stride: int = 1) -> None:
-        if data.ndim != 3 or input_len < 1 or pred_len < 1 or stride < 1:
+        if data.ndim != 3 or input_len < 1 or output_len < 1 or stride < 1:
             raise ValueError("Invalid data shape or window configuration")
         self.data = torch.from_numpy(data)
-        self.input_len, self.pred_len, self.target_feature = input_len, pred_len, target_feature
+        self.input_len, self.output_len, self.target_feature = input_len, output_len, target_feature
         first = max(0, target_start - input_len)
-        last = target_end - input_len - pred_len
+        last = target_end - input_len - output_len
         self.starts = [s for s in range(first, last + 1, stride)
-                       if s + input_len >= target_start and s + input_len + pred_len <= target_end]
+                       if s + input_len >= target_start and s + input_len + output_len <= target_end]
         if not self.starts:
             raise ValueError(f"No windows for target range [{target_start}, {target_end})")
 
@@ -86,7 +86,7 @@ class TrafficWindowDataset(Dataset):
     def __getitem__(self, index: int):
         s = self.starts[index]
         x = self.data[s:s + self.input_len]
-        y = self.data[s + self.input_len:s + self.input_len + self.pred_len, :, self.target_feature:self.target_feature + 1]
+        y = self.data[s + self.input_len:s + self.input_len + self.output_len, :, self.target_feature:self.target_feature + 1]
         return x, y
 
 
@@ -140,7 +140,7 @@ def make_loaders(data: np.ndarray, cfg: Config) -> Dict[str, DataLoader]:
     ranges = {"train": (cfg.input_len, train_end), "val": (train_end, val_end), "test": (val_end, total)}
     loaders = {}
     for split, (start, end) in ranges.items():
-        dataset = TrafficWindowDataset(data, cfg.input_len, cfg.pred_len, start, end, cfg.target_feature, cfg.stride)
+        dataset = TrafficWindowDataset(data, cfg.input_len, cfg.output_len, start, end, cfg.target_feature, cfg.stride)
         loaders[split] = DataLoader(dataset, batch_size=cfg.batch_size, shuffle=split == "train",
                                     num_workers=cfg.num_workers, pin_memory=True, drop_last=False)
         print(f"{split}: {len(dataset)} windows, {len(loaders[split])} batches")
@@ -158,18 +158,18 @@ def cosine_schedule_with_warmup(optimizer: optim.Optimizer, warmup_epochs: int, 
 
 
 class MetricAccumulator:
-    """Element-weighted MAE and RMSE accumulator."""
+    """Element-weighted MAE and RMSE over valid nonzero targets."""
 
-    def __init__(self, threshold: Optional[float] = None) -> None:
-        self.threshold = threshold
+    def __init__(self) -> None:
         self.abs_sum = 0.0
         self.sq_sum = 0.0
         self.count = 0
 
     def update(self, prediction: torch.Tensor, target: torch.Tensor, node_mask: Optional[torch.Tensor] = None) -> None:
-        mask = torch.isfinite(prediction) & torch.isfinite(target)
-        mask &= target.abs() > 1e-6 if self.threshold is None else target >= self.threshold
+        mask = torch.isfinite(prediction) & torch.isfinite(target) & (target.abs() > 1e-6)
         if node_mask is not None:
+            if node_mask.ndim != 1 or node_mask.shape[0] != target.shape[2]:
+                raise ValueError("node_mask must have shape (N,)")
             mask &= node_mask.view(1, 1, -1, 1)
         if not mask.any():
             return
@@ -219,55 +219,28 @@ def train_one_epoch(model: HCGLMamba, loader: DataLoader, graphs: Dict[str, torc
     return total_loss / max(len(loader), 1)
 
 
-def make_metric_groups(graphs: Dict[str, torch.Tensor], cfg: Config, detailed: bool):
-    if not detailed:
-        return {"OverallNonzero": (MetricAccumulator(), None)}
-    normal, outlier, threshold = ~graphs["outlier_mask"], graphs["outlier_mask"], cfg.metric_threshold
-    return {
-        "OverallNonzero": (MetricAccumulator(), None),
-        f"OverallThreshold{threshold:g}": (MetricAccumulator(threshold), None),
-        "NormalNonzero": (MetricAccumulator(), normal),
-        f"NormalThreshold{threshold:g}": (MetricAccumulator(threshold), normal),
-        "OutlierNonzero": (MetricAccumulator(), outlier),
-        f"OutlierThreshold{threshold:g}": (MetricAccumulator(threshold), outlier),
-    }
-
-
-def update_groups(groups, prediction: torch.Tensor, target: torch.Tensor) -> None:
-    for accumulator, node_mask in groups.values():
-        accumulator.update(prediction, target, node_mask)
-
-
-def groups_to_metrics(groups) -> Dict[str, float]:
-    metrics = {}
-    for name, (accumulator, _) in groups.items():
-        mae, rmse = accumulator.compute()
-        metrics[f"{name}_MAE"] = mae
-        metrics[f"{name}_RMSE"] = rmse
-    return metrics
-
-
 @torch.no_grad()
 def evaluate(model: HCGLMamba, loader: DataLoader, graphs: Dict[str, torch.Tensor], scaler: FeatureStandardScaler,
-             cfg: Config, detailed: bool = False, horizon_steps: Tuple[int, ...] = ()):
-    """Evaluate without retaining prediction arrays in memory or on disk."""
+             cfg: Config) -> Dict[str, float]:
+    """Evaluate overall, normal-node, and outlier-node MAE/RMSE over the configured output horizon."""
     model.eval()
-    aggregate = make_metric_groups(graphs, cfg, detailed)
-    horizon_groups = {int(step): make_metric_groups(graphs, cfg, detailed) for step in horizon_steps}
-
+    overall, normal, outlier = MetricAccumulator(), MetricAccumulator(), MetricAccumulator()
+    normal_mask, outlier_mask = ~graphs["outlier_mask"], graphs["outlier_mask"]
     for x, y in loader:
         x, y = x.to(cfg.device, non_blocking=True), y.to(cfg.device, non_blocking=True)
         with torch.cuda.amp.autocast(enabled=True):
             prediction = forward_model(model, x, graphs)
         prediction = scaler.inverse_target(prediction.float(), cfg.target_feature)
         target = scaler.inverse_target(y.float(), cfg.target_feature)
-        update_groups(aggregate, prediction, target)
-        for step, groups in horizon_groups.items():
-            if step < 1 or step > prediction.shape[1]:
-                raise ValueError(f"Invalid evaluation horizon {step} for pred_len={prediction.shape[1]}")
-            update_groups(groups, prediction[:, step - 1:step], target[:, step - 1:step])
-
-    return groups_to_metrics(aggregate), {step: groups_to_metrics(groups) for step, groups in horizon_groups.items()}
+        overall.update(prediction, target)
+        normal.update(prediction, target, normal_mask)
+        outlier.update(prediction, target, outlier_mask)
+    overall_mae, overall_rmse = overall.compute()
+    normal_mae, normal_rmse = normal.compute()
+    outlier_mae, outlier_rmse = outlier.compute()
+    return {"Overall_MAE": overall_mae, "Overall_RMSE": overall_rmse,
+            "NonOutlier_MAE": normal_mae, "NonOutlier_RMSE": normal_rmse,
+            "Outlier_MAE": outlier_mae, "Outlier_RMSE": outlier_rmse}
 
 
 def select_device(cfg: Config) -> torch.device:
@@ -302,12 +275,13 @@ def native_mamba_preflight(cfg: Config) -> None:
         torch.cuda.empty_cache()
 
 
-def save_test_metrics(aggregate: Dict[str, float], horizons: Dict[int, Dict[str, float]], cfg: Config) -> Path:
-    rows = [{"HorizonStep": "all", "HorizonMinutes": "all", **aggregate}]
-    for step in cfg.evaluation_horizon_steps:
-        step = int(step)
-        rows.append({"HorizonStep": str(step), "HorizonMinutes": str(step * cfg.sampling_interval_minutes), **horizons[step]})
-    path = Path(cfg.output_dir) / "test_metrics.csv"
+def save_test_metrics(metrics: Dict[str, float], cfg: Config) -> Path:
+    path = cfg.horizon_output_dir / "test_metrics.csv"
+    rows = [
+        {"Group": "Overall", "MAE": metrics["Overall_MAE"], "RMSE": metrics["Overall_RMSE"]},
+        {"Group": "NonOutlier", "MAE": metrics["NonOutlier_MAE"], "RMSE": metrics["NonOutlier_RMSE"]},
+        {"Group": "Outlier", "MAE": metrics["Outlier_MAE"], "RMSE": metrics["Outlier_RMSE"]},
+    ]
     pd.DataFrame(rows).to_csv(path, index=False)
     return path
 
@@ -315,6 +289,7 @@ def save_test_metrics(aggregate: Dict[str, float], horizons: Dict[int, Dict[str,
 def main() -> None:
     cfg = Config()
     cfg.prepare_dirs()
+    cfg.horizon_output_dir.mkdir(parents=True, exist_ok=True)
     set_seed(cfg.seed)
     select_device(cfg)
     native_mamba_preflight(cfg)
@@ -333,15 +308,15 @@ def main() -> None:
     scheduler = cosine_schedule_with_warmup(optimizer, max(5, int(cfg.epochs * 0.1)), cfg.epochs)
     amp_scaler = torch.cuda.amp.GradScaler(enabled=True)
     criterion = nn.HuberLoss(delta=1.0, reduction="none")
-    checkpoint = Path(cfg.output_dir) / "best_model.pt"
+    checkpoint = cfg.horizon_output_dir / "best_model.pt"
 
     best_mae, patience = float("inf"), 0
     start = time.perf_counter()
     for epoch in range(1, cfg.epochs + 1):
         epoch_start = time.perf_counter()
         train_loss = train_one_epoch(model, loaders["train"], graphs, optimizer, amp_scaler, criterion, cfg)
-        val_metrics, _ = evaluate(model, loaders["val"], graphs, scaler, cfg)
-        val_mae, val_rmse = val_metrics["OverallNonzero_MAE"], val_metrics["OverallNonzero_RMSE"]
+        val_metrics = evaluate(model, loaders["val"], graphs, scaler, cfg)
+        val_mae, val_rmse = val_metrics["Overall_MAE"], val_metrics["Overall_RMSE"]
         print(f"Epoch {epoch:03d} | Loss {train_loss:.6f} | Val MAE {val_mae:.4f} | RMSE {val_rmse:.4f} | "
               f"LR {optimizer.param_groups[0]['lr']:.6g} | {time.perf_counter() - epoch_start:.1f}s")
 
@@ -358,16 +333,14 @@ def main() -> None:
     if not checkpoint.exists():
         raise RuntimeError("No validation checkpoint was saved")
     model.load_state_dict(torch.load(checkpoint, map_location=cfg.device))
-    aggregate, horizons = evaluate(model, loaders["test"], graphs, scaler, cfg, detailed=True,
-                                   horizon_steps=cfg.evaluation_horizon_steps)
-    metrics_path = save_test_metrics(aggregate, horizons, cfg)
+    test_metrics = evaluate(model, loaders["test"], graphs, scaler, cfg)
+    metrics_path = save_test_metrics(test_metrics, cfg)
 
     print(f"\nTraining time: {time.perf_counter() - start:.1f}s")
-    print("\n=== Test metrics: all forecast steps ===")
-    for key, value in aggregate.items():
-        print(f"{key}: {value:.6f}")
-    print("\n=== Test metrics: exact forecast steps ===")
-    print(pd.read_csv(metrics_path).to_string(index=False))
+    print(f"\n=== Test metrics: input {cfg.input_len} -> output {cfg.output_len} ===")
+    print(f"Overall    | MAE {test_metrics['Overall_MAE']:.6f} | RMSE {test_metrics['Overall_RMSE']:.6f}")
+    print(f"NonOutlier | MAE {test_metrics['NonOutlier_MAE']:.6f} | RMSE {test_metrics['NonOutlier_RMSE']:.6f}")
+    print(f"Outlier    | MAE {test_metrics['Outlier_MAE']:.6f} | RMSE {test_metrics['Outlier_RMSE']:.6f}")
     print(f"Saved metrics: {metrics_path}")
 
 
