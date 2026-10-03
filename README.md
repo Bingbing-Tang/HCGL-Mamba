@@ -97,26 +97,6 @@ results/PEMS04/
 
 `test_metrics.csv` contains one row with the MAE and RMSE computed over all forecast steps of the configured `output_len`. No test prediction arrays or target arrays are saved.
 
-## Forecasting horizons
-
-Long-term forecasting horizons are trained separately. For example, use `input_len=96` and run independent experiments with:
-
-```text
-output_len = 12
-output_len = 24
-output_len = 48
-output_len = 96
-```
-
-For each run, MAE and RMSE are computed over the complete output window rather than at isolated forecast steps. Results are saved under `results/PEMS04/horizon_<output_len>/`.
-
-## Notes for reproducibility
-
-1. Run preprocessing separately for each dataset/configuration because the graph bundle depends on the training-period clustering parameters.
-2. Keep node ordering identical between the traffic tensor and adjacency matrix.
-3. Use the same data split, seed, input length, and output length when comparing against baselines.
-4. Do not commit local datasets, generated graph bundles, checkpoints, or result files; they are excluded by `.gitignore`.
-
 ## Citation
 
 Citation information will be added after publication.
