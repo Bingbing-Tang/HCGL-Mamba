@@ -1,0 +1,42 @@
+# Reference installation for the updated HCGL-Mamba implementation.
+# Linux + NVIDIA GPU; use Python 3.10 for this reference setup.
+# These core pins retain the supplied earlier snapshot. They are not a complete
+# transitive lockfile or a claim of a fresh GPU-tested environment.
+#
+# Example installation (run these commands in a terminal):
+#   conda create -n hcgl-mamba python=3.10 -y
+#   conda activate hcgl-mamba
+#   python -m pip install --upgrade pip
+#   python -m pip install "numpy==1.26.4" packaging ninja wheel setuptools
+#   python -m pip install torch==2.1.2 --index-url https://download.pytorch.org/whl/cu118
+#   python -m pip install --no-build-isolation -r requirements.txt
+#   python -m pip check
+#
+# Source builds of the extensions also need a compatible CUDA toolkit (nvcc)
+# and C++ compiler. train.py checks native Mamba CUDA forward/backward support.
+
+# Keep the PyTorch series fixed when resolving Mamba's unbounded torch dependency.
+# Preinstall from https://download.pytorch.org/whl/cu118 to obtain 2.1.2+cu118.
+# The generic 2.1.2 requirement also accepts that local CUDA build version.
+torch==2.1.2
+
+# Scientific stack / training-only graph construction
+numpy==1.26.4
+pandas==2.3.3
+scipy==1.15.3
+networkx==3.4.2
+scikit-learn==1.7.2
+scikit-learn-extra==0.3.0
+tslearn==0.8.1
+
+# Compatibility pin for imports in mamba-ssm 1.2's generation utilities.
+# This is an upstream Mamba dependency, not an added Transformer model branch.
+transformers==4.38.2
+
+# Native CUDA extensions. Install packaging/ninja/wheel/setuptools and a CUDA
+# PyTorch build first, then: python -m pip install --no-build-isolation -r requirements.txt
+causal-conv1d==1.2.0.post1
+mamba-ssm==1.2.0.post1
+
+# The cluster_role spatial update uses PyTorch and Python's standard library;
+# it does not require an additional graph-learning package.
