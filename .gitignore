@@ -1,0 +1,24 @@
+# Local datasets
+dataset/
+data/
+
+# Generated graph artifacts, checkpoints, and experiment outputs
+results/
+artifacts/
+*.pt
+*.pth
+*.ckpt
+*.log
+
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# Local editor and operating-system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
